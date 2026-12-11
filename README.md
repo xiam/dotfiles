@@ -73,9 +73,31 @@ Keep host-specific settings and identity outside tracked files:
 
 - `~/.vimrc.local` (`~/_vimrc.local` on Windows) — loads last
 - `~/.tmux.conf.local` — loads last
-- `~/.zshrc.local` (`~/.powershell.local.ps1` on Windows) — loads last
+- `~/.zshrc.local` (`~/.powershell.local.ps1` on Windows) — loads last (before interactive SSH key autoloading, so `DOTFILES_SSH_AUTOLOAD=0` or `DOTFILES_SSH_AUTOLOAD=force` set here takes effect)
 - `~/.gitconfig.local` — machine Git identity and overrides; loads last
 - `~/.ssh/config.local` and `~/.ssh/config.d/*.conf` — load first per OpenSSH rules
+
+## SSH Key Autoloading
+
+Interactive Zsh shells automatically load missing private keys matching
+`~/.ssh/id_{ed25519,rsa,ecdsa}*` (including symlinked keys from
+`make secrets-install`, excluding `.pub` and certificates) without prompting:
+
+- **macOS:** uses the native `launchd` `ssh-agent` and loads each missing key
+  via `/usr/bin/ssh-add -k --apple-use-keychain` (unlocking keys whose
+  passphrases are saved in Apple Keychain without running bulk
+  `--apple-load-keychain`).
+- **Linux & WSL2:** uses any reachable local agent already active (desktop
+  keyring, systemd, or `keychain` started in `~/.zshrc.local`), or manages one
+  per-home singleton `ssh-agent` at `~/.ssh/.dotfiles-agent.sock` with no extra
+  packages required.
+- **Forwarded SSH agents:** reachable forwarded agents in remote SSH sessions
+  are left untouched (including empty forwarded agents).
+- **5-identity safety cap:** if preloaded agent identities plus missing local
+  keys would exceed 5, autoloading skips with a one-line notice on `stderr`
+  (helping avoid authentication-attempt limits on multi-key hosts). Override
+  per machine in `~/.zshrc.local` with `export DOTFILES_SSH_AUTOLOAD=0`
+  (disable silently) or `export DOTFILES_SSH_AUTOLOAD=force` (override the cap).
 
 ## Day-to-Day Maintenance
 
