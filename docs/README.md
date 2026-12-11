@@ -69,18 +69,20 @@ environment untouched, and the dotfiles local singleton socket
 ### Interactive SSH key autoloading
 
 At the end of `config/.zshrc` — **after** `~/.zshrc.local` is sourced —
-`dotfiles_autoload_ssh_keys` runs in interactive shells only (non-interactive
-`zsh -c` sourcing does not run it and exits `0`):
+interactive shells invoke `~/.local/share/dotfiles/ssh-auth-sock.py --autoload`
+(installed from `scripts/ssh-auth-sock.py`; non-interactive `zsh -c` sourcing
+does not run it and exits `0`):
 
 - **Forwarded-agent protection:** A read-only, deadline-bounded binary
-  `SSH_AGENTC_REQUEST_IDENTITIES` probe (RFC 9987 §5.5) inspects `$SSH_AUTH_SOCK`.
+  `SSH_AGENTC_REQUEST_IDENTITIES` probe (RFC 9987 §5.5), shared with bridge
+  maintenance, inspects `$SSH_AUTH_SOCK`.
   In remote SSH sessions (`SSH_CONNECTION` set), any reachable forwarded agent
   (populated or empty) is left completely untouched. Ambiguous probe states
   (timeouts, disconnects, or `EACCES` permission errors on the socket or its
   parent directory) preserve `$SSH_AUTH_SOCK` and existing socket inodes with
   zero fallback activity.
 - **Platform behavior:**
-  - **macOS (`$OSTYPE == darwin*`):** Never spawns a duplicate `ssh-agent` and
+  - **macOS (`darwin`):** Never spawns a duplicate `ssh-agent` and
     never runs bulk `--apple-load-keychain`. Missing in-scope keys are added
     individually via `/usr/bin/ssh-add -k --apple-use-keychain` under
     `SSH_ASKPASS_REQUIRE=force`, unlocking unencrypted keys and Keychain-saved
@@ -89,9 +91,9 @@ At the end of `config/.zshrc` — **after** `~/.zshrc.local` is sourced —
     `$SSH_AUTH_SOCK` (desktop keyring, systemd `ssh-agent`, or user `keychain`
     configured in `~/.zshrc.local`). When `$SSH_AUTH_SOCK` is absent or
     positively refused (`ECONNREFUSED`), manages a single `0600` local
-    `ssh-agent` at `~/.ssh/.dotfiles-agent.sock` inside a verified `0700`
-    `~/.ssh` directory (no `keychain` package required, never writing
-    `~/.ssh/ssh_auth_sock`).
+    `ssh-agent` at `~/.ssh/.dotfiles-agent.sock` inside a verified owner-owned
+    `~/.ssh` directory with group and other write permissions clear (no
+    `keychain` package required, never writing `~/.ssh/ssh_auth_sock`).
 - **Discovery, plain keys, and 5-identity budget:** Matches readable files and
   symlinks `~/.ssh/id_{ed25519,rsa,ecdsa}*` whose first line begins with
   `-----BEGIN ` (excluding `*.pub`, `*-cert`, and `*-cert.*`). Fingerprints are
@@ -99,16 +101,17 @@ At the end of `config/.zshrc` — **after** `~/.zshrc.local` is sourced —
   Every `ssh-add` call passes `-k` so companion `-cert.pub` sidecars are not
   auto-loaded, while preloaded certificates still count toward the 5-identity
   agent budget without masking missing plain keys. When `existing + missing > 5`
-  (coordinated across cooperating autoloader invocations sharing `$HOME` via a
-  non-blocking `O_NOFOLLOW` lock file), autoloading skips, preserves all
+  (coordinated across cooperating autoloader invocations sharing `$HOME` via an
+  `O_NOFOLLOW | O_NONBLOCK` lock file and a bounded ~2-second `flock` wait),
+  autoloading skips, preserves all
   preloaded identities, and prints a one-line notice to `stderr`. This cap helps
   reduce SSH authentication-attempt failures (for example on servers using
   OpenSSH's default `MaxAuthTries 6`, though a server may enforce a lower limit,
   `IdentitiesOnly` is not forced globally, and independent external writers can
   still modify the agent concurrently).
 - **Per-machine overrides (`~/.zshrc.local`):**
-  - `export DOTFILES_SSH_AUTOLOAD=0` — disable autoloading silently.
-  - `export DOTFILES_SSH_AUTOLOAD=force` — override the 5-identity cap.
+  - `DOTFILES_SSH_AUTOLOAD=0` (exported or plain) — disable autoloading silently.
+  - `DOTFILES_SSH_AUTOLOAD=force` (exported or plain) — override the 5-identity cap.
 
 ## Customize & render templates
 
