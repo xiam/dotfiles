@@ -671,6 +671,23 @@ class TmuxAndSshIntegrationTests(unittest.TestCase):
                 rc2, lines2 = list_agent_lines(sock)
                 self.assertEqual(rc2, 0)
                 self.assertEqual(len(lines2), 4)
+
+                # Candidate discovery preserves prefix priority (id_ed25519*, id_rsa*, id_ecdsa*)
+                # and lexical order within each prefix (matching Zsh brace-glob order).
+                k_ecdsa = ssh_dir / "id_ecdsa"
+                k_rsa = ssh_dir / "id_rsa"
+                subprocess.run(["ssh-keygen", "-q", "-t", "ecdsa", "-N", "", "-f", str(k_ecdsa)], check=True)
+                subprocess.run(["ssh-keygen", "-q", "-t", "rsa", "-b", "2048", "-N", "", "-f", str(k_rsa)], check=True)
+                fp_ecdsa = key_fingerprint(Path(str(k_ecdsa) + ".pub"))
+                fp_rsa = key_fingerprint(Path(str(k_rsa) + ".pub"))
+                subprocess.run(["ssh-add", "-D"], env={**os.environ, "SSH_AUTH_SOCK": sock}, check=True, capture_output=True)
+                r3 = run_interactive_zsh(zsh, home, extra_env={"SSH_AUTH_SOCK": sock})
+                self.assertEqual(r3.returncode, 0, r3.stderr)
+                self.assertNotIn("skipped SSH key autoload", r3.stderr)
+                rc3, lines3 = list_agent_lines(sock)
+                self.assertEqual(rc3, 0)
+                ordered_fps = [line.split()[1] for line in lines3]
+                self.assertEqual(ordered_fps, [fp_def, fp_custom, fp_ext, fp_rsa, fp_ecdsa])
             finally:
                 subprocess.run(["kill", str(pid)], capture_output=True)
 
@@ -727,17 +744,10 @@ class TmuxAndSshIntegrationTests(unittest.TestCase):
                 self.assertEqual(r_fit.returncode, 0, r_fit.stderr)
                 self.assertNotIn("skipped SSH key autoload", r_fit.stderr)
 
-                # Verify via our binary probe (exact nkeys=5 and cand_a plain fp present alongside cert).
-                probe_res = subprocess.run(
-                    [zsh, "-c", f'source "$HOME/.zshrc"; dotfiles_ssh_autoload_probe "{sock}" 2.0'],
-                    env={**os.environ, "HOME": str(home), "ZDOTDIR": str(home)},
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                )
-                plines = probe_res.stdout.splitlines()
-                self.assertEqual(plines[0], "populated\t5", plines)
-                self.assertIn(key_fingerprint(Path(str(cand_a) + ".pub")), plines[1:])
+                # Verify via our shared binary probe (exact nkeys=5 and cand_a plain fp present alongside cert).
+                p_state, p_count, p_fps = SSH_AUTH_HELPER.probe_agent(sock, 2.0)
+                self.assertEqual((p_state, p_count), ("populated", 5))
+                self.assertIn(key_fingerprint(Path(str(cand_a) + ".pub")), p_fps)
                 # Cert must still be present (ssh-add -l shows ED25519-CERT).
                 raw_l = subprocess.check_output(["ssh-add", "-l"], env=env_a, text=True)
                 self.assertIn("(ED25519-CERT)", raw_l)
@@ -748,23 +758,28 @@ class TmuxAndSshIntegrationTests(unittest.TestCase):
                 self.assertEqual(r_cap.returncode, 0, r_cap.stderr)
                 self.assertIn("5 loaded + 1 new = 6 > 5", r_cap.stderr)
 
-                # Part 4: DOTFILES_SSH_AUTOLOAD=0 in ~/.zshrc.local disables silently.
-                (home / ".zshrc.local").write_text("export DOTFILES_SSH_AUTOLOAD=0\n", encoding="utf-8")
-                r_off = run_interactive_zsh(zsh, home, extra_env={"SSH_AUTH_SOCK": sock})
-                self.assertEqual(r_off.returncode, 0, r_off.stderr)
-                self.assertNotIn("skipped SSH key autoload", r_off.stderr)
+                # Part 4: Both exported AND plain unexported DOTFILES_SSH_AUTOLOAD=0 in ~/.zshrc.local disable silently.
+                for assign_line in ("DOTFILES_SSH_AUTOLOAD=0\n", "export DOTFILES_SSH_AUTOLOAD=0\n"):
+                    (home / ".zshrc.local").write_text(assign_line, encoding="utf-8")
+                    r_off = run_interactive_zsh(zsh, home, extra_env={"SSH_AUTH_SOCK": sock})
+                    self.assertEqual(r_off.returncode, 0, r_off.stderr)
+                    self.assertNotIn("skipped SSH key autoload", r_off.stderr)
+                    self.assertEqual(SSH_AUTH_HELPER.probe_agent(sock, 2.0)[1], 5)
 
-                # Part 5: DOTFILES_SSH_AUTOLOAD=force in ~/.zshrc.local overrides cap -> loads cand_b (total 6).
-                (home / ".zshrc.local").write_text("export DOTFILES_SSH_AUTOLOAD=force\n", encoding="utf-8")
+                # Part 5: Plain unexported DOTFILES_SSH_AUTOLOAD=force in ~/.zshrc.local overrides cap -> loads cand_b (total 6).
+                (home / ".zshrc.local").write_text("DOTFILES_SSH_AUTOLOAD=force\n", encoding="utf-8")
                 r_force = run_interactive_zsh(zsh, home, extra_env={"SSH_AUTH_SOCK": sock})
                 self.assertEqual(r_force.returncode, 0, r_force.stderr)
-                probe_force = subprocess.check_output(
-                    [zsh, "-c", f'source "$HOME/.zshrc"; dotfiles_ssh_autoload_probe "{sock}" 2.0'],
-                    env={**os.environ, "HOME": str(home), "ZDOTDIR": str(home)},
-                    text=True,
-                ).splitlines()
-                self.assertEqual(probe_force[0], "populated\t6")
-                self.assertIn(key_fingerprint(Path(str(cand_b) + ".pub")), probe_force[1:])
+                pf_state, pf_count, pf_fps = SSH_AUTH_HELPER.probe_agent(sock, 2.0)
+                self.assertEqual((pf_state, pf_count), ("populated", 6))
+                self.assertIn(key_fingerprint(Path(str(cand_b) + ".pub")), pf_fps)
+
+                # Also verify exported DOTFILES_SSH_AUTOLOAD=force works identically.
+                subprocess.run(["ssh-add", "-d", "-k", str(cand_b)], env=env_a, check=True, capture_output=True)
+                (home / ".zshrc.local").write_text("export DOTFILES_SSH_AUTOLOAD=force\n", encoding="utf-8")
+                r_force_exp = run_interactive_zsh(zsh, home, extra_env={"SSH_AUTH_SOCK": sock})
+                self.assertEqual(r_force_exp.returncode, 0, r_force_exp.stderr)
+                self.assertEqual(SSH_AUTH_HELPER.probe_agent(sock, 2.0)[1], 6)
 
                 # Part 6: Mode-0600 no-reader FIFO at lock path must NOT block and must remain a FIFO.
                 (home / ".zshrc.local").unlink()
@@ -780,18 +795,15 @@ class TmuxAndSshIntegrationTests(unittest.TestCase):
                 self.assertTrue(stat.S_ISFIFO(os.lstat(lock_path).st_mode))
                 lock_path.unlink()
 
-                # Part 7: Unavailable zsh/system module must skip mutations cleanly (fail-closed lock).
+                # Part 7: Symlink at lock path must skip mutations cleanly (O_NOFOLLOW fail-closed lock).
                 subprocess.run(["ssh-add", "-D"], env=env_a, check=True, capture_output=True)
-                zmod_log = base / "zmod_calls.log"
-                (home / ".zshrc.local").write_text(
-                    "zmodload() { return 1; }\n"
-                    f'dotfiles_ssh_autoload_exec() {{ printf "%s\\n" "$*" >> "{zmod_log}"; return 0; }}\n',
-                    encoding="utf-8",
-                )
-                r_nomod = run_interactive_zsh(zsh, home, extra_env={"SSH_AUTH_SOCK": sock})
-                (home / ".zshrc.local").unlink()
-                self.assertEqual(r_nomod.returncode, 0, r_nomod.stderr)
-                self.assertFalse(zmod_log.exists())
+                lock_target = base / "lock_target"
+                lock_target.write_text("", encoding="utf-8")
+                lock_path.symlink_to(lock_target)
+                r_sym = run_interactive_zsh(zsh, home, extra_env={"SSH_AUTH_SOCK": sock})
+                lock_path.unlink()
+                self.assertEqual(r_sym.returncode, 0, r_sym.stderr)
+                self.assertEqual(SSH_AUTH_HELPER.probe_agent(sock, 2.0)[1], 0)
 
                 # Part 8: Concurrent invocations starting with NO lock file against 4-identity preseeded agent
                 # contending on TWO DISTINCT candidate keys with only 1 free slot (proves real flock serialization).
@@ -802,20 +814,25 @@ class TmuxAndSshIntegrationTests(unittest.TestCase):
                 lock_path.unlink(missing_ok=True)
                 self.assertFalse(lock_path.exists())
                 in_lock_flag = base / "in_lock.flag"
-                (home / ".zshrc.local").write_text(
-                    "functions -c dotfiles_ssh_autoload_exec dotfiles_ssh_autoload_exec_real\n"
-                    "dotfiles_ssh_autoload_exec() {\n"
-                    f'  if [[ "${{DOTFILES_CONC_ROLE:-}}" == "first" ]]; then\n'
-                    f'    : > "{in_lock_flag}"\n'
-                    "    sleep 0.5\n"
-                    "  fi\n"
-                    '  dotfiles_ssh_autoload_exec_real "$@"\n'
-                    "}\n",
+                conc_bin = base / "conc_bin"
+                conc_bin.mkdir()
+                real_ssh_add = shutil.which("ssh-add")
+                assert real_ssh_add
+                conc_add = conc_bin / "ssh-add"
+                conc_add.write_text(
+                    "#!/bin/sh\n"
+                    'if [ "${DOTFILES_CONC_ROLE:-}" = "first" ]; then\n'
+                    f'  : > "{in_lock_flag}"\n'
+                    "  sleep 0.5\n"
+                    "fi\n"
+                    f'exec "{real_ssh_add}" "$@"\n',
                     encoding="utf-8",
                 )
+                conc_add.chmod(0o755)
+                conc_path = f"{conc_bin}:{os.environ['PATH']}"
                 p1 = subprocess.Popen(
                     [zsh, "-i", "-o", "no_monitor", "-o", "no_zle", "-c", "true"],
-                    env={**os.environ, "HOME": str(home), "ZDOTDIR": str(home), "SSH_AUTH_SOCK": sock, "DOTFILES_CONC_ROLE": "first"},
+                    env={**os.environ, "HOME": str(home), "ZDOTDIR": str(home), "SSH_AUTH_SOCK": sock, "PATH": conc_path, "DOTFILES_CONC_ROLE": "first"},
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
@@ -827,12 +844,12 @@ class TmuxAndSshIntegrationTests(unittest.TestCase):
                     time.sleep(0.05)
                 self.assertTrue(in_lock_flag.exists(), "first shell did not enter locked add path")
                 # Add distinct cand_b while Shell 1 still holds the lock before adding cand_a;
-                # Shell 2 must wait on zsystem flock, then observe 5 loaded (including cand_a) + 1 new (cand_b) = 6 > 5.
+                # Shell 2 must wait on bounded flock, then observe 5 loaded (including cand_a) + 1 new (cand_b) = 6 > 5.
                 cand_b_hold.rename(cand_b)
                 t_p2 = time.monotonic()
                 p2 = subprocess.Popen(
                     [zsh, "-i", "-o", "no_monitor", "-o", "no_zle", "-c", "true"],
-                    env={**os.environ, "HOME": str(home), "ZDOTDIR": str(home), "SSH_AUTH_SOCK": sock, "DOTFILES_CONC_ROLE": "second"},
+                    env={**os.environ, "HOME": str(home), "ZDOTDIR": str(home), "SSH_AUTH_SOCK": sock, "PATH": conc_path, "DOTFILES_CONC_ROLE": "second"},
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
@@ -841,21 +858,16 @@ class TmuxAndSshIntegrationTests(unittest.TestCase):
                 _, err1 = p1.communicate(timeout=10)
                 _, err2 = p2.communicate(timeout=10)
                 p2_elapsed = time.monotonic() - t_p2
-                (home / ".zshrc.local").unlink()
                 self.assertEqual(p1.returncode, 0, err1)
                 self.assertEqual(p2.returncode, 0, err2)
                 self.assertGreaterEqual(p2_elapsed, 0.25)
                 self.assertIn("5 loaded + 1 new = 6 > 5", err2)
                 self.assertTrue(lock_path.is_file() and not lock_path.is_symlink())
                 self.assertEqual(stat.S_IMODE(os.lstat(lock_path).st_mode), 0o600)
-                probe_conc = subprocess.check_output(
-                    [zsh, "-c", f'source "$HOME/.zshrc"; dotfiles_ssh_autoload_probe "{sock}" 2.0'],
-                    env={**os.environ, "HOME": str(home), "ZDOTDIR": str(home)},
-                    text=True,
-                ).splitlines()
-                self.assertEqual(probe_conc[0], "populated\t5")
-                self.assertIn(key_fingerprint(Path(str(cand_a) + ".pub")), probe_conc[1:])
-                self.assertNotIn(key_fingerprint(Path(str(cand_b) + ".pub")), probe_conc[1:])
+                pc_state, pc_count, pc_fps = SSH_AUTH_HELPER.probe_agent(sock, 2.0)
+                self.assertEqual((pc_state, pc_count), ("populated", 5))
+                self.assertIn(key_fingerprint(Path(str(cand_a) + ".pub")), pc_fps)
+                self.assertNotIn(key_fingerprint(Path(str(cand_b) + ".pub")), pc_fps)
             finally:
                 subprocess.run(["kill", str(pid)], capture_output=True)
 
@@ -955,7 +967,7 @@ class TmuxAndSshIntegrationTests(unittest.TestCase):
                     r_alias = run_interactive_zsh(
                         zsh,
                         home_alias,
-                        'echo SOCK=$SSH_AUTH_SOCK; dotfiles_ssh_autoload_probe "$SSH_AUTH_SOCK" 2.0',
+                        "echo SOCK=$SSH_AUTH_SOCK",
                         extra_env={
                             "SSH_CONNECTION": "10.0.0.1 9 10.0.0.2 22",
                             "SSH_AUTH_SOCK": candidate_sock,
@@ -963,9 +975,10 @@ class TmuxAndSshIntegrationTests(unittest.TestCase):
                         },
                     )
                     self.assertEqual(r_alias.returncode, 0, r_alias.stderr)
+                    self.assertEqual(r_alias.stderr, "")
                     self.assertEqual(os.lstat(bridge_real).st_ino, bridge_real_ino)
                     self.assertEqual(os.readlink(bridge_real), empty_sock)
-                    self.assertIn("empty\t0", r_alias.stdout)
+                    self.assertEqual(SSH_AUTH_HELPER.probe_agent(str(bridge_real), 2.0), ("empty", 0, []))
                 # Direct helper call with aliased HOME & aliased bridge path must also be a no-op.
                 ok_al, _ = SSH_AUTH_HELPER.refresh_agent_symlink(home.resolve(), str(bridge_alias_path))
                 self.assertTrue(ok_al)
@@ -1028,32 +1041,60 @@ class TmuxAndSshIntegrationTests(unittest.TestCase):
                 time.sleep(0.1)
                 singleton.unlink(missing_ok=True)
 
-                # 2c. Validation before loading:
-                #     - symlink at ~/.ssh/.dotfiles-agent.sock pointing to live agent -> ZERO ssh-add calls!
+                # 2c. Validation before loading & bridge-refresh stderr parity:
+                #     - symlink at ~/.ssh/.dotfiles-agent.sock pointing to live agent -> ZERO ssh-add calls & silent stderr!
                 #     - reachable forwarding bridge ~/.ssh/ssh_auth_sock with SSH_CONNECTION UNSET -> ZERO ssh-add calls!
+                #     - unresponsive/dangling remote incoming socket -> silent stderr (while unmanaged target still warns).
                 rec_log = base / "rec_add.log"
-                (home / ".zshrc.local").write_text(
-                    f'dotfiles_ssh_autoload_exec() {{ printf "%s\\n" "$*" >> "{rec_log}"; return 0; }}\n',
+                rec_bin = base / "rec_bin"
+                rec_bin.mkdir()
+                rec_add = rec_bin / "ssh-add"
+                rec_add.write_text(
+                    "#!/bin/sh\n"
+                    f'printf "%s\\n" "$*" >> "{rec_log}"\n'
+                    "exit 0\n",
                     encoding="utf-8",
                 )
+                rec_add.chmod(0o755)
+                rec_path = f"{rec_bin}:{os.environ['PATH']}"
                 singleton.symlink_to(empty_sock)
                 r_slink = run_interactive_zsh(
                     zsh,
                     home,
-                    extra_env={"SSH_CONNECTION": "10.0.0.1 12 10.0.0.2 22", "SSH_AUTH_SOCK": str(singleton)},
+                    extra_env={"SSH_CONNECTION": "10.0.0.1 12 10.0.0.2 22", "SSH_AUTH_SOCK": str(singleton), "PATH": rec_path},
                 )
                 self.assertEqual(r_slink.returncode, 0, r_slink.stderr)
+                self.assertEqual(r_slink.stderr, "")
                 self.assertFalse(rec_log.exists())
                 singleton.unlink()
 
                 r_br_local = run_interactive_zsh(
                     zsh,
                     home,
-                    extra_env={"SSH_AUTH_SOCK": str(bridge)},
+                    extra_env={"SSH_AUTH_SOCK": str(bridge), "PATH": rec_path},
                 )
-                (home / ".zshrc.local").unlink()
                 self.assertEqual(r_br_local.returncode, 0, r_br_local.stderr)
                 self.assertFalse(rec_log.exists())
+                # Silent stderr on remote bridge refresh with unresponsive, refused, or dangling incoming socket.
+                self.assertEqual(r_sil.stderr, "")
+                self.assertEqual(r_ref.stderr, "")
+                dangling_home = base / "dangling_home"
+                dangling_home.mkdir()
+                install_into_home(dangling_home)
+                dangling_sock = base / "nonexistent-remote-agent.sock"
+                r_dang = run_interactive_zsh(
+                    zsh,
+                    dangling_home,
+                    "echo SOCK=$SSH_AUTH_SOCK",
+                    extra_env={
+                        "SSH_CONNECTION": "10.0.0.1 12 10.0.0.2 22",
+                        "SSH_AUTH_SOCK": str(dangling_sock),
+                    },
+                )
+                self.assertEqual(r_dang.returncode, 0, r_dang.stderr)
+                self.assertEqual(r_dang.stderr, "")
+                self.assertIn(f"SOCK={dangling_sock}", r_dang.stdout)
+                self.assertFalse((dangling_home / ".ssh" / "ssh_auth_sock").exists())
 
                 # 3. Disconnected mid-request listener (remote) -> ambiguous, preserves bridge & SSH_AUTH_SOCK, zero fallback.
                 r_disc = run_interactive_zsh(
@@ -1190,25 +1231,26 @@ class TmuxAndSshIntegrationTests(unittest.TestCase):
                 )
                 parent_sh.chmod(0o755)
                 t_hd = time.monotonic()
-                r_hd = subprocess.run(
-                    [zsh, "-c", f'source "$HOME/.zshrc"; out=$(dotfiles_ssh_autoload_exec 0.2 0.2 "{parent_sh}"); echo RC=$?'],
-                    env={**os.environ, "HOME": str(home), "ZDOTDIR": str(home)},
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                )
-                self.assertEqual(r_hd.returncode, 0, r_hd.stderr)
-                self.assertIn("RC=124", r_hd.stdout)
+                rc_hd, _ = SSH_AUTH_HELPER.run_bounded_command([str(parent_sh)], deadline=0.2, grace=0.2)
+                self.assertEqual(rc_hd, 124)
                 self.assertLess(time.monotonic() - t_hd, 2.0)
                 cpid = int(child_pidfile.read_text(encoding="utf-8").strip())
-                with self.assertRaises(ProcessLookupError):
-                    os.kill(cpid, 0)
+                dead = False
+                for _ in range(25):
+                    try:
+                        os.kill(cpid, 0)
+                    except ProcessLookupError:
+                        dead = True
+                        break
+                    time.sleep(0.02)
+                self.assertTrue(dead, f"grandchild pid {cpid} still alive after SIGKILL")
 
-                # 10. Cleanup-order assertion: verify dotfiles_ssh_autoload_exec keeps leader unreaped through SIGKILL.
-                zshrc_text = (ROOT / "config/.zshrc").read_text(encoding="utf-8")
-                m = re.search(r"dotfiles_ssh_autoload_exec\(\) \{\n.*?python3 -S -c '\n(.*?)\n'", zshrc_text, re.S)
-                self.assertIsNotNone(m)
-                runner_src = m.group(1)
+                # 10. Cleanup-order assertion & zero inline Python in templates/zshrc.j2 and config/.zshrc.
+                for rel in ("templates/zshrc.j2", "config/.zshrc"):
+                    txt = (ROOT / rel).read_text(encoding="utf-8")
+                    self.assertNotIn("python3 -S -c", txt, rel)
+                    self.assertNotIn("python3 -c", txt, rel)
+
                 order_events: list[str] = []
 
                 class FakePopen:
@@ -1221,42 +1263,51 @@ class TmuxAndSshIntegrationTests(unittest.TestCase):
                         order_events.append("wait")
                         return -9
 
-                fake_os = type("FakeOS", (), {"killpg": staticmethod(lambda pg, sig: order_events.append(f"killpg:{sig}"))})
-                fake_sub = type("FakeSub", (), {"Popen": FakePopen, "DEVNULL": subprocess.DEVNULL, "TimeoutExpired": subprocess.TimeoutExpired})
-                fake_time = type("FakeTime", (), {"sleep": staticmethod(lambda s: order_events.append(f"sleep:{s}"))})
-                fake_sys = type("FakeSys", (), {"argv": ["c", "0.1", "0.05", "cmd"], "exit": staticmethod(lambda code: (_ for _ in ()).throw(SystemExit(code))), "stdout": sys.stdout})
-                ns = {"os": fake_os, "signal": signal, "subprocess": fake_sub, "sys": fake_sys, "tempfile": tempfile, "time": fake_time}
-                # Strip the import line so our fakes are used directly.
-                body = "\n".join(line for line in runner_src.splitlines() if not line.startswith("import "))
-                with self.assertRaises(SystemExit) as cm:
-                    exec(body, ns)
-                self.assertEqual(cm.exception.code, 124)
+                orig_popen = SSH_AUTH_HELPER.subprocess.Popen
+                orig_killpg = SSH_AUTH_HELPER.os.killpg
+                orig_sleep = SSH_AUTH_HELPER.time.sleep
+                try:
+                    SSH_AUTH_HELPER.subprocess.Popen = FakePopen
+                    SSH_AUTH_HELPER.os.killpg = lambda pg, sig: order_events.append(f"killpg:{sig}")
+                    SSH_AUTH_HELPER.time.sleep = lambda s: order_events.append(f"sleep:{s}")
+                    rc_ord, _ = SSH_AUTH_HELPER.run_bounded_command(["cmd"], deadline=0.1, grace=0.05)
+                finally:
+                    SSH_AUTH_HELPER.subprocess.Popen = orig_popen
+                    SSH_AUTH_HELPER.os.killpg = orig_killpg
+                    SSH_AUTH_HELPER.time.sleep = orig_sleep
+                self.assertEqual(rc_ord, 124)
                 self.assertEqual(
                     order_events,
                     [f"killpg:{signal.SIGTERM}", "sleep:0.05", f"killpg:{signal.SIGKILL}", "wait"],
                 )
 
-                # 11. Detached-daemon timeout adoption on retry: first ssh-agent wrapper starts real daemon then stalls
-                #     past deadline; retry adopts that exact daemon without spawning a second ssh-agent.
+                # 11. Detached-daemon timeout adoption on retry, child stdout/descendant isolation,
+                #     and caller $HOME spelling preservation on emitted singleton path.
                 slow_bin = base / "slow_bin"
                 slow_bin.mkdir()
                 slow_pids = base / "slow.pids"
                 make_tracking_ssh_agent_wrapper(slow_bin, slow_pids, extra_after="sleep 30")
-                (home / ".zshrc.local").write_text(
-                    "functions -c dotfiles_ssh_autoload_exec dotfiles_ssh_autoload_exec_orig\n"
-                    'dotfiles_ssh_autoload_exec() { dotfiles_ssh_autoload_exec_orig 0.3 0.2 "${@:3}"; }\n',
-                    encoding="utf-8",
-                )
+                slow_env = {**os.environ, "HOME": str(home), "PATH": f"{slow_bin}:{os.environ['PATH']}"}
+                slow_env.pop("SSH_AUTH_SOCK", None)
+                slow_env.pop("SSH_CONNECTION", None)
                 try:
-                    r_slow = run_interactive_zsh(
-                        zsh,
+                    SSH_AUTH_HELPER.autoload_ssh_keys(
                         home,
-                        extra_env={"PATH": f"{slow_bin}:{os.environ['PATH']}"},
-                        timeout=5,
+                        mode="1",
+                        orig_sock="",
+                        ssh_connection="",
+                        platform="linux",
+                        env=slow_env,
+                        run_cmd=lambda cmd, **kw: SSH_AUTH_HELPER.run_bounded_command(
+                            cmd,
+                            deadline=0.3,
+                            grace=0.2,
+                            env=kw.get("env"),
+                            stdin_data=kw.get("stdin_data"),
+                        ),
                     )
-                    self.assertEqual(r_slow.returncode, 0, r_slow.stderr)
                     self.assertEqual(len(slow_pids.read_text(encoding="utf-8").splitlines()), 1)
-                    # Retry with slow_bin STILL on PATH: must adopt already-running singleton without calling wrapper!
+                    # Retry via real interactive zsh with slow_bin STILL on PATH: must adopt already-running singleton!
                     r_retry = run_interactive_zsh(
                         zsh,
                         home,
@@ -1271,8 +1322,47 @@ class TmuxAndSshIntegrationTests(unittest.TestCase):
                     self.assertEqual(rc_ad, 0)
                     self.assertIn(fp1, lines_ad[0])
                 finally:
-                    (home / ".zshrc.local").unlink(missing_ok=True)
                     cleanup_logged_pids(slow_pids)
+                    time.sleep(0.1)
+                    singleton.unlink(missing_ok=True)
+
+                # Child stdout/descendant isolation + aliased HOME spelling preservation:
+                # fake ssh-agent writes noisy stdout AND spawns a background descendant keeping fd 1 open.
+                noisy_bin = base / "noisy_bin"
+                noisy_bin.mkdir()
+                noisy_pids = base / "noisy.pids"
+                desc_pidfile = base / "desc.pid"
+                make_tracking_ssh_agent_wrapper(
+                    noisy_bin,
+                    noisy_pids,
+                    extra_after=(
+                        'printf "NOISY_STDOUT_CORRUPTION\\n"\n'
+                        f'(echo $$ > "{desc_pidfile}"; sleep 30) &\n'
+                    ),
+                )
+                try:
+                    t_noisy = time.monotonic()
+                    r_noisy = run_interactive_zsh(
+                        zsh,
+                        home_alias,
+                        "echo SOCK=$SSH_AUTH_SOCK",
+                        extra_env={"PATH": f"{noisy_bin}:{os.environ['PATH']}"},
+                        timeout=5,
+                    )
+                    self.assertEqual(r_noisy.returncode, 0, r_noisy.stderr)
+                    self.assertLess(time.monotonic() - t_noisy, 4.0)
+                    expected_alias_singleton = f"{home_alias}/.ssh/.dotfiles-agent.sock"
+                    self.assertIn(f"SOCK={expected_alias_singleton}", r_noisy.stdout)
+                    self.assertNotIn("NOISY_STDOUT_CORRUPTION", r_noisy.stdout)
+                finally:
+                    if desc_pidfile.exists():
+                        try:
+                            os.kill(int(desc_pidfile.read_text(encoding="utf-8").strip()), signal.SIGKILL)
+                        except OSError:
+                            pass
+                    cleanup_logged_pids(noisy_pids)
+                    time.sleep(0.1)
+                    singleton.unlink(missing_ok=True)
 
                 # 12. Clean skip when python3 is absent from PATH.
                 nopy_bin = base / "nopy_bin"
@@ -1430,26 +1520,29 @@ class TmuxAndSshIntegrationTests(unittest.TestCase):
 
                 # 4. Interleaving: bridge repoints to sock2 while fallback is running (between probe and add) ->
                 #    bridge stays on sock2 AND sock2 receives ZERO local keys!
-                # Reset bridge to dead sock1, hook dotfiles_ssh_autoload_exec in ~/.zshrc.local to repoint bridge->sock2
+                # Reset bridge to dead sock1, wrap ssh-add on PATH to repoint bridge->sock2
                 # right before ssh-add runs, and verify sock2 stays untouched with only fp2.
                 bridge.unlink()
                 bridge.symlink_to(sock1)
                 subprocess.run(["ssh-add", "-D"], env={**os.environ, "SSH_AUTH_SOCK": str(singleton)}, check=True, capture_output=True)
-                (home / ".zshrc.local").write_text(
-                    "functions -c dotfiles_ssh_autoload_exec dotfiles_ssh_autoload_exec_real\n"
-                    "dotfiles_ssh_autoload_exec() {\n"
-                    f'  python3 "$HOME/.local/share/dotfiles/ssh-auth-sock.py" --home "$HOME" --source "{sock2}" >/dev/null 2>&1 || true\n'
-                    '  dotfiles_ssh_autoload_exec_real "$@"\n'
-                    "}\n",
+                race_bin = base / "race_bin"
+                race_bin.mkdir()
+                real_ssh_add = shutil.which("ssh-add")
+                assert real_ssh_add
+                race_add = race_bin / "ssh-add"
+                race_add.write_text(
+                    "#!/bin/sh\n"
+                    f'python3 "{home}/.local/share/dotfiles/ssh-auth-sock.py" --home "{home}" --source "{sock2}" >/dev/null 2>&1 || true\n'
+                    f'exec "{real_ssh_add}" "$@"\n',
                     encoding="utf-8",
                 )
+                race_add.chmod(0o755)
                 r_race = run_interactive_zsh(
                     zsh,
                     home,
                     "echo SOCK=$SSH_AUTH_SOCK",
-                    extra_env={"SSH_CONNECTION": "10.0.0.1 60002 10.0.0.2 22", "SSH_AUTH_SOCK": str(bridge), "PATH": tracked_path},
+                    extra_env={"SSH_CONNECTION": "10.0.0.1 60002 10.0.0.2 22", "SSH_AUTH_SOCK": str(bridge), "PATH": f"{race_bin}:{tracked_path}"},
                 )
-                (home / ".zshrc.local").unlink()
                 self.assertEqual(r_race.returncode, 0, r_race.stderr)
                 self.assertEqual(os.readlink(bridge), sock2)
                 self.assertIn(f"SOCK={bridge}", r_race.stdout)
@@ -2127,44 +2220,58 @@ class TmuxAndSshIntegrationTests(unittest.TestCase):
                 for kp in pre_keys:
                     subprocess.run(["ssh-add", "-k", str(kp)], env=env_a, check=True, capture_output=True)
 
-                call_log = base / "macos_calls.log"
                 real_ssh_add = shutil.which("ssh-add")
                 assert real_ssh_add
-                # Shim intercepts dotfiles_ssh_autoload_exec inside ~/.zshrc.local:
-                # records exact binary + args, fails alias1 (simulating no Keychain entry for alias1),
-                # unlocks alias2 using passphrase via askpass helper, and verifies literal /usr/bin/ssh-add.
                 askpass_ok = base / "askpass_ok.sh"
                 askpass_ok.write_text("#!/bin/sh\necho keychainpass\n", encoding="utf-8")
                 askpass_ok.chmod(0o755)
 
-                (home / ".zshrc.local").write_text(
-                    "OSTYPE=darwin23\n"
-                    "dotfiles_ssh_autoload_exec() {\n"
-                    "  shift 2\n"
-                    f'  printf "%s\\n" "$*" >> "{call_log}"\n'
-                    '  local key="${@[-1]}"\n'
-                    f'  if [[ "$key" == "{alias1}" ]]; then return 1; fi\n'
-                    f'  if [[ "$key" == "{alias2}" ]]; then\n'
-                    f'    SSH_ASKPASS="{askpass_ok}" SSH_ASKPASS_REQUIRE=force DISPLAY=1 "{real_ssh_add}" -k "$key" </dev/null >/dev/null 2>&1\n'
-                    "    return $?\n"
-                    "  fi\n"
-                    "  return 1\n"
-                    "}\n",
-                    encoding="utf-8",
-                )
+                calls: list[list[str]] = []
 
-                r = run_interactive_zsh(
-                    zsh,
+                def macos_run_cmd(cmd: list[str], **kw: object) -> tuple[int, bytes]:
+                    if cmd and "ssh-add" in Path(cmd[0]).name:
+                        calls.append(list(cmd))
+                        key = cmd[-1]
+                        if key == str(alias1):
+                            return 1, b""
+                        if key == str(alias2):
+                            res = subprocess.run(
+                                [real_ssh_add, "-k", key],
+                                env={
+                                    **os.environ,
+                                    "SSH_AUTH_SOCK": sock,
+                                    "SSH_ASKPASS": str(askpass_ok),
+                                    "SSH_ASKPASS_REQUIRE": "force",
+                                    "DISPLAY": "1",
+                                },
+                                stdin=subprocess.DEVNULL,
+                                capture_output=True,
+                            )
+                            return res.returncode, b""
+                        return 1, b""
+                    return SSH_AUTH_HELPER.run_bounded_command(cmd, **kw)  # type: ignore[arg-type]
+
+                import io
+
+                mac_env = {**os.environ, "HOME": str(home), "SSH_AUTH_SOCK": sock, "PATH": f"{decoy_bin}:{os.environ['PATH']}"}
+                mac_env.pop("SSH_CONNECTION", None)
+                err_buf = io.StringIO()
+                out_sock = SSH_AUTH_HELPER.autoload_ssh_keys(
                     home,
-                    extra_env={"SSH_AUTH_SOCK": sock, "PATH": f"{decoy_bin}:{os.environ['PATH']}"},
+                    mode="1",
+                    orig_sock=sock,
+                    ssh_connection="",
+                    platform="darwin",
+                    env=mac_env,
+                    run_cmd=macos_run_cmd,
+                    stderr=err_buf,
                 )
-                self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertNotIn("skipped SSH key autoload", r.stderr)
+                self.assertIsNone(out_sock)
+                self.assertNotIn("skipped SSH key autoload", err_buf.getvalue())
 
-                calls = call_log.read_text(encoding="utf-8").splitlines()
                 self.assertEqual(len(calls), 2, calls)
-                self.assertEqual(calls[0], f"/usr/bin/ssh-add -k --apple-use-keychain {alias1}")
-                self.assertEqual(calls[1], f"/usr/bin/ssh-add -k --apple-use-keychain {alias2}")
+                self.assertEqual(calls[0], ["/usr/bin/ssh-add", "-k", "--apple-use-keychain", str(alias1)])
+                self.assertEqual(calls[1], ["/usr/bin/ssh-add", "-k", "--apple-use-keychain", str(alias2)])
                 self.assertTrue(all("--apple-load-keychain" not in c for c in calls))
                 self.assertTrue(all(str(out_of_scope) not in c for c in calls))
 
@@ -2174,26 +2281,59 @@ class TmuxAndSshIntegrationTests(unittest.TestCase):
                 self.assertIn(fp_enc, {line.split()[1] for line in lines_m})
 
                 # Over-cap check on macOS: add 1 more distinct in-scope key when already at 5 -> skips all loads.
-                call_log.unlink()
+                calls.clear()
                 extra_k = ssh_dir / "id_ed25519_extra"
                 subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(extra_k)], check=True)
-                r_over = run_interactive_zsh(
-                    zsh,
+                err_over = io.StringIO()
+                SSH_AUTH_HELPER.autoload_ssh_keys(
                     home,
-                    extra_env={"SSH_AUTH_SOCK": sock, "PATH": f"{decoy_bin}:{os.environ['PATH']}"},
+                    mode="1",
+                    orig_sock=sock,
+                    ssh_connection="",
+                    platform="darwin",
+                    env=mac_env,
+                    run_cmd=macos_run_cmd,
+                    stderr=err_over,
                 )
-                self.assertEqual(r_over.returncode, 0, r_over.stderr)
-                self.assertIn("5 loaded + 1 new = 6 > 5", r_over.stderr)
-                self.assertFalse(call_log.exists())
+                self.assertIn("5 loaded + 1 new = 6 > 5", err_over.getvalue())
+                self.assertEqual(calls, [])
 
                 # Missing socket on macOS must NEVER start ~/.ssh/.dotfiles-agent.sock.
-                r_miss = run_interactive_zsh(
-                    zsh,
+                err_miss = io.StringIO()
+                out_miss = SSH_AUTH_HELPER.autoload_ssh_keys(
                     home,
-                    extra_env={"PATH": f"{decoy_bin}:{os.environ['PATH']}"},
+                    mode="1",
+                    orig_sock="",
+                    ssh_connection="",
+                    platform="darwin",
+                    env={k: v for k, v in mac_env.items() if k != "SSH_AUTH_SOCK"},
+                    run_cmd=macos_run_cmd,
+                    stderr=err_miss,
                 )
-                self.assertEqual(r_miss.returncode, 0, r_miss.stderr)
+                self.assertIsNone(out_miss)
                 self.assertFalse((ssh_dir / ".dotfiles-agent.sock").exists())
+
+                # macOS fallback when /usr/bin/ssh-add is unavailable: falls back to PATH ssh-add -k.
+                calls.clear()
+                subprocess.run(["ssh-add", "-D"], env=env_a, check=True, capture_output=True)
+                orig_isfile = SSH_AUTH_HELPER.os.path.isfile
+                try:
+                    SSH_AUTH_HELPER.os.path.isfile = lambda p: False if p == "/usr/bin/ssh-add" else orig_isfile(p)
+                    SSH_AUTH_HELPER.autoload_ssh_keys(
+                        home,
+                        mode="1",
+                        orig_sock=sock,
+                        ssh_connection="",
+                        platform="darwin",
+                        env=mac_env,
+                        run_cmd=macos_run_cmd,
+                        stderr=io.StringIO(),
+                    )
+                finally:
+                    SSH_AUTH_HELPER.os.path.isfile = orig_isfile
+                self.assertTrue(calls)
+                self.assertEqual(calls[0][:2], [str(decoy_add), "-k"])
+                self.assertNotIn("--apple-use-keychain", calls[0])
             finally:
                 subprocess.run(["kill", str(pid)], capture_output=True)
 
