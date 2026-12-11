@@ -1,5 +1,24 @@
 [init]
 	defaultBranch = main
+[core]
+	editor = vim
+	autocrlf = input
+[diff]
+	algorithm = histogram
+	colorMoved = default
+[merge]
+	conflictStyle = diff3
+[fetch]
+	prune = true
+[push]
+	autoSetupRemote = true
+[rebase]
+	autoStash = true
+	autoSquash = true
+[branch]
+	sort = -committerdate
+[tag]
+	sort = version:refname
 [rerere]
 	enabled = true
 [alias]

@@ -13,11 +13,11 @@ zstyle ':completion:*' matcher-list '' 'm:{a-z}={A-Z}' 'm:{a-zA-Z}={A-Za-z}'
 
 autoload -Uz vcs_info
 precmd() { vcs_info }
-if [[ "$COLORTERM" == truecolor || "$COLORTERM" == 24bit ]]; then
-  typeset -g DOTFILES_COLOR_USER=$'%{\e[38;2;{{ theme.accent1 | rgb }}m%}'
-  typeset -g DOTFILES_COLOR_HOST=$'%{\e[38;2;{{ theme.accent3 | rgb }}m%}'
-  typeset -g DOTFILES_COLOR_PATH=$'%{\e[38;2;{{ theme.accent2 | rgb }}m%}'
-  typeset -g DOTFILES_COLOR_GIT=$'%{\e[38;2;{{ theme.warning | rgb }}m%}'
+if [[ "$COLORTERM" == truecolor || "$COLORTERM" == 24bit || "$TERM" == xterm-ghostty || "$TERM" == tmux-256color ]]; then
+  typeset -g DOTFILES_COLOR_USER=$'%{\e[38;2;{{ theme.accent1 | rgb | replace(",", ";") }}m%}'
+  typeset -g DOTFILES_COLOR_HOST=$'%{\e[38;2;{{ theme.accent3 | rgb | replace(",", ";") }}m%}'
+  typeset -g DOTFILES_COLOR_PATH=$'%{\e[38;2;{{ theme.accent2 | rgb | replace(",", ";") }}m%}'
+  typeset -g DOTFILES_COLOR_GIT=$'%{\e[38;2;{{ theme.warning | rgb | replace(",", ";") }}m%}'
 else
   typeset -g DOTFILES_COLOR_USER='%F{ {{- theme.fallback_user -}} }'
   typeset -g DOTFILES_COLOR_HOST='%F{ {{- theme.fallback_host -}} }'
@@ -32,42 +32,19 @@ bindkey -e
 export EDITOR=vim
 export VISUAL=vim
 
-# Add only existing user tool directories; preserve the inherited PATH.
-typeset -U path PATH
-if [[ "$OSTYPE" == darwin* ]]; then
-  dotfiles_brew_home="${DOTFILES_HOME:-$HOME}"
-  dotfiles_brew_state="$dotfiles_brew_home/.local/share/dotfiles/native-brew"
-  dotfiles_brew_environment="$dotfiles_brew_state/environment.sh"
-  dotfiles_brew_marker="$dotfiles_brew_state/installed.json"
-  dotfiles_brew_parents_safe=true
-  for dotfiles_brew_parent in "$dotfiles_brew_home/.local" "$dotfiles_brew_home/.local/share" \
-    "$dotfiles_brew_home/.local/share/dotfiles" "$dotfiles_brew_state"; do
-    if [[ ! -d "$dotfiles_brew_parent" || -L "$dotfiles_brew_parent" || ! -O "$dotfiles_brew_parent" ]]; then
-      dotfiles_brew_parents_safe=false
-      break
-    fi
-    dotfiles_brew_mode=$(/usr/bin/stat -f %Lp "$dotfiles_brew_parent")
-    if [[ "$dotfiles_brew_mode" != <-> ]] || (( (8#$dotfiles_brew_mode & 022) != 0 )); then
-      dotfiles_brew_parents_safe=false
-      break
-    fi
-  done
-  if [[ "$dotfiles_brew_parents_safe" == true &&
-        -f "$dotfiles_brew_environment" && ! -L "$dotfiles_brew_environment" && -O "$dotfiles_brew_environment" &&
-        -f "$dotfiles_brew_marker" && ! -L "$dotfiles_brew_marker" && -O "$dotfiles_brew_marker" &&
-        "$(/usr/bin/stat -f %Lp "$dotfiles_brew_environment")" == 600 &&
-        "$(/usr/bin/stat -f %Lp "$dotfiles_brew_marker")" == 600 &&
-        "$(/usr/bin/plutil -extract schema raw -o - "$dotfiles_brew_marker" 2>/dev/null)" == dotfiles-brew-state/v1 ]]; then
-    dotfiles_brew_digest=$(/usr/bin/shasum -a 256 "$dotfiles_brew_environment")
-    if [[ "${dotfiles_brew_digest%% *}" == "$(/usr/bin/plutil -extract environment_sha256 raw -o - "$dotfiles_brew_marker" 2>/dev/null)" ]]; then
-      source "$dotfiles_brew_environment"
-    else
-      print -u2 'Managed native environment differs from its installation record; not loaded.'
-    fi
+# Portable ls colors across GNU Linux and BSD/macOS (interactive shells only).
+if [[ -o interactive ]]; then
+  export CLICOLOR=1
+  if ls --color=auto / >/dev/null 2>&1; then
+    alias ls='ls --color=auto'
+  elif ls -G / >/dev/null 2>&1; then
+    alias ls='ls -G'
   fi
 fi
-for dotfiles_path in "$HOME/.local/share/dotfiles/python-current/bin" \
-  "$HOME/.local/share/dotfiles/node/bin" "$HOME/.local/bin" "$HOME/bin" "$HOME/go/bin" \
+
+# Add only existing user tool directories; preserve the inherited PATH.
+typeset -U path PATH
+for dotfiles_path in "$HOME/.local/bin" "$HOME/bin" "$HOME/go/bin" \
   "/usr/local/go/bin" "$HOME/.cargo/bin" "$HOME/.pulumi/bin" \
   "$HOME/.yarn/bin" "$HOME/.local/share/pnpm" "$HOME/.rvm/bin" \
   "$HOME/opt/processing"; do
@@ -106,5 +83,17 @@ fi
 [[ -f "$HOME/.cargo/env" ]] && source "$HOME/.cargo/env"
 [[ -f "$HOME/.nix-profile/etc/profile.d/nix.sh" ]] && source "$HOME/.nix-profile/etc/profile.d/nix.sh"
 
+# Maintain a stable SSH agent symlink for remote sessions (survives tmux reconnects).
+# Local desktop sessions (SSH_CONNECTION unset) are left completely untouched.
+if [[ -n "${SSH_CONNECTION:-}" && -n "${SSH_AUTH_SOCK:-}" && -S "$SSH_AUTH_SOCK" && "$SSH_AUTH_SOCK" != "$HOME/.ssh/ssh_auth_sock" ]] && command -v python3 >/dev/null 2>&1; then
+  dotfiles_ssh_helper="$HOME/.local/share/dotfiles/ssh-auth-sock.py"
+  if [[ -f "$dotfiles_ssh_helper" ]] && python3 "$dotfiles_ssh_helper" --home "$HOME" --source "$SSH_AUTH_SOCK"; then
+    export SSH_AUTH_SOCK="$HOME/.ssh/ssh_auth_sock"
+  fi
+  unset dotfiles_ssh_helper
+fi
+
 # Workstation-specific settings load last. Absence is normal.
-[[ -r "$HOME/.zshrc.local" ]] && source "$HOME/.zshrc.local"
+if [[ -r "$HOME/.zshrc.local" ]]; then
+  source "$HOME/.zshrc.local"
+fi

@@ -1,0 +1,19 @@
+# SSH {{ theme.name }} workstation baseline
+# Machine-specific hosts, keys, and overrides load first (OpenSSH first-match wins).
+# ControlPath ~/.ssh/s/%C supports $HOME up to 38 bytes on macOS and 42 bytes on
+# Linux (accounting for OpenSSH's 17-byte temporary startup socket and NUL).
+# For longer home directories, set `ControlPath none` (or a shorter private
+# ControlPath) inside ~/.ssh/config.local.
+Include ~/.ssh/config.local
+Include ~/.ssh/config.d/*.conf
+
+Host *
+    ServerAliveInterval 60
+    ServerAliveCountMax 3
+    SendEnv COLORTERM
+    AddKeysToAgent yes
+    IgnoreUnknown UseKeychain
+    UseKeychain yes
+    ControlMaster auto
+    ControlPersist 10m
+    ControlPath ~/.ssh/s/%C

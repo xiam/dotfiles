@@ -4,7 +4,7 @@ set nocompatible
 syntax on
 filetype plugin indent on
 set background=dark
-if has('termguicolors') && &t_Co >= 256 && $COLORTERM =~# 'truecolor\|24bit'
+if has('termguicolors') && (&t_Co >= 256 || $TERM =~# 'xterm-ghostty\|tmux-256color\|256color') && ($COLORTERM =~# 'truecolor\|24bit' || $TERM =~# 'xterm-ghostty\|tmux-256color')
   set termguicolors
 endif
 colorscheme dotfiles
@@ -76,8 +76,8 @@ augroup END
 let g:dotfiles_root = fnamemodify(resolve(expand('<sfile>:p')), ':h:h')
 function! DotfilesFormatBuffer() abort
   let l:input = join(getline(1, '$'), "\n") . (&endofline ? "\n" : '')
-  let l:command = 'sh ' . shellescape(g:dotfiles_root . '/scripts/python.sh')
-        \ . ' ' . shellescape(g:dotfiles_root . '/scripts/format.py')
+  let l:command = 'python3 '
+        \ . shellescape(g:dotfiles_root . '/scripts/format.py')
         \ . ' --filetype ' . shellescape(&filetype)
         \ . ' --name ' . shellescape(expand('%:p'))
   let l:output = system(l:command, l:input)

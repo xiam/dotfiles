@@ -1,0 +1,149 @@
+" Vim Kanagawa workstation configuration (native Windows)
+
+set nocompatible
+syntax on
+filetype plugin indent on
+set background=dark
+if has('termguicolors') && (has('gui_running') || &t_Co >= 256 || $WT_SESSION !=# '' || $COLORTERM =~# 'truecolor\|24bit')
+  set termguicolors
+endif
+colorscheme dotfiles
+set encoding=utf-8
+set number
+set ruler
+set history=512
+set showcmd
+set shortmess=a
+set nomodeline
+set autoread
+set mouse=
+set backspace=indent,eol,start
+set scrolloff=5
+set showmatch
+set splitbelow
+set splitright
+set wrap linebreak breakindent showbreak=↪
+set expandtab
+set tabstop=2
+set shiftwidth=2
+set softtabstop=2
+set autoindent
+set hlsearch
+set incsearch
+set ignorecase
+set smartcase
+set nowrapscan
+set wildmenu
+set wildmode=longest:full,full
+set noswapfile
+set nobackup
+set nowritebackup
+set undofile
+let &undodir = expand('~/vimfiles/undodir')
+if !isdirectory(&undodir)
+  call mkdir(&undodir, 'p')
+endif
+
+" Leader must be initialized before any leader mappings.
+let mapleader = " "
+
+" Window and editing shortcuts.
+nnoremap <C-T> :tabnew<CR>:e .<CR>
+nnoremap <C-P> :tabprev<CR>
+nnoremap <C-N> :tabnext<CR>
+nnoremap <C-W>\| :vsplit .<CR>
+nnoremap <C-W>- :split .<CR>
+nnoremap <C-h> <C-W>h
+nnoremap <C-j> <C-W>j
+nnoremap <C-k> <C-W>k
+nnoremap <C-l> <C-W>l
+nnoremap <C-Q> :q<CR>
+inoremap jk <Esc>
+nnoremap <leader>w :w<CR>
+nnoremap <leader>/ :nohlsearch<CR>
+nnoremap <leader>ap :%d _<CR>"0P
+
+" Keep Makefiles and Go tabs intact; Python uses four-space indentation.
+augroup DotfilesIndent
+  autocmd!
+  autocmd BufNewFile,BufRead Makefile,makefile,GNUmakefile,*.go setlocal noexpandtab
+  autocmd BufNewFile,BufRead *.py setlocal expandtab tabstop=4 shiftwidth=4 softtabstop=4 filetype=python
+  autocmd BufNewFile,BufRead *.tsx setfiletype typescriptreact
+  autocmd BufNewFile,BufRead *.jsx setfiletype javascriptreact
+augroup END
+
+" :Format uses the installed helper under ~/vimfiles/dotfiles/format.py so it
+" works without symlinks and inside profile or checkout paths with spaces.
+function! s:DotfilesFormatScript() abort
+  let l:installed = expand('~/vimfiles/dotfiles/format.py')
+  if filereadable(l:installed)
+    return l:installed
+  endif
+  let l:repo_root = fnamemodify(resolve(expand('<sfile>:p')), ':h:h:h')
+  return l:repo_root . '/scripts/format.py'
+endfunction
+
+function! s:DotfilesPythonCommand() abort
+  if executable('python')
+    return 'python'
+  elseif executable('py')
+    return 'py -3'
+  elseif executable('python3')
+    return 'python3'
+  endif
+  return ''
+endfunction
+
+function! DotfilesFormatBuffer() abort
+  let l:python = s:DotfilesPythonCommand()
+  if empty(l:python)
+    echohl ErrorMsg
+    echomsg 'Python 3 is required for :Format.'
+    echohl None
+    return
+  endif
+  let l:script = s:DotfilesFormatScript()
+  if !filereadable(l:script)
+    echohl ErrorMsg
+    echomsg 'Formatter helper not found: ' . l:script
+    echohl None
+    return
+  endif
+  let l:input = join(getline(1, '$'), "\n") . (&endofline ? "\n" : '')
+  let l:command = l:python . ' '
+        \ . shellescape(l:script)
+        \ . ' --filetype ' . shellescape(&filetype)
+        \ . ' --name ' . shellescape(expand('%:p'))
+  let l:output = system(l:command, l:input)
+  if v:shell_error
+    echohl ErrorMsg
+    echomsg substitute(l:output, '\r\?\n\+$', '', '')
+    echohl None
+    return
+  endif
+  let l:lines = split(substitute(l:output, "\r\n", "\n", 'g'), "\n", 1)
+  if len(l:lines) > 1 && l:lines[-1] ==# ''
+    call remove(l:lines, -1)
+  endif
+  if empty(l:lines)
+    let l:lines = ['']
+  endif
+  call setline(1, l:lines)
+  if line('$') > len(l:lines)
+    execute (len(l:lines) + 1) . ',$delete _'
+  endif
+  echo 'Formatted with project configuration when available.'
+endfunction
+command! Format call DotfilesFormatBuffer()
+let g:dotfiles_format_on_save = 0
+augroup DotfilesFormatOnSave
+  autocmd!
+  autocmd BufWritePre * if get(g:, 'dotfiles_format_on_save', 0) | silent! Format | endif
+augroup END
+
+" Load user settings last. Absence is normal.
+if filereadable(expand('~/_vimrc.local'))
+  execute 'source' fnameescape(expand('~/_vimrc.local'))
+elseif filereadable(expand('~/.vimrc.local'))
+  execute 'source' fnameescape(expand('~/.vimrc.local'))
+endif
