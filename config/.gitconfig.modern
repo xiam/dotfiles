@@ -1,0 +1,37 @@
+[init]
+	defaultBranch = main
+[core]
+	editor = vim
+	autocrlf = input
+[diff]
+	algorithm = histogram
+	colorMoved = default
+[merge]
+	conflictStyle = zdiff3
+[fetch]
+	prune = true
+[push]
+	autoSetupRemote = true
+[rebase]
+	autoStash = true
+	autoSquash = true
+[branch]
+	sort = -committerdate
+[tag]
+	sort = version:refname
+[rerere]
+	enabled = true
+[alias]
+	st = status -sb
+	co = checkout
+	br = branch
+	ci = commit
+	ca = commit --amend
+	lg = log --oneline --graph --decorate -20
+	lga = log --oneline --graph --decorate --all -20
+	df = diff
+	dfs = diff --staged
+	unstage = reset HEAD --
+	last = log -1 HEAD --stat
+[include]
+	path = ~/.gitconfig.local

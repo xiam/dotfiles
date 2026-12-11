@@ -2,77 +2,120 @@
 
 [Quick start](../README.md)
 
-## Automatic setup
+## Rootless installation & plugins
 
-Run `make install` after cloning. Git and Make are entry prerequisites.
-Supported profiles cover Debian 13 amd64 and Ubuntu Server 24.04/26.04 amd64.
-macOS installation remains disabled and untested. Other releases and architectures
-are rejected; WSL-specific execution has not been tested. Installation normally
-needs internet access and may request sudo on Linux.
+Run `make plugins` once to fetch the 4 pinned Vim plugins listed in
+`plugins.json` via plain Git into `~/.local/share/dotfiles/plugins/<name>-<commit>`.
+Each checkout is verified against its pinned commit SHA, safe `.git/config`
+settings (including `core.symlinks = false` for standard-user Git on Windows),
+and a clean working tree (checking ignored files and replacement refs) before
+linking.
 
-APT installs the exact versions in `security/*.packages.txt` using the host's
-configured repositories and standard repository signature and archive-hash checks.
-Companion packages with exact version dependencies, such as Vim's runtime, are
-pinned alongside their applications. Installation does not enable unauthenticated
-repositories or automatic downgrades. A missing pinned version, incompatible
-installed package, or failed authentication stops setup; adjust pins through a
-normal repository change rather than disabling package-manager checks.
+Run `make install` to link core dotfiles, link verified fetched Vim plugins,
+seed optional application configs (`btop`, `htop`, Ghostty, and `procps-ng` 4+
+`top` on Linux), and compile `third-party/xterm-ghostty.terminfo` into
+`~/.terminfo` when `tic` is installed. `config/.gitconfig` stays on
+`merge.conflictStyle = diff3` so existing Git 2.34 profiles stay compatible
+during in-place checkout updates; when Git 2.35+ is detected, `make install`
+links `~/.gitconfig` to `config/.gitconfig.modern` (`zdiff3`). On Linux with a
+confirmed `procps-ng` 3.x version (probed via `top -V` / `top -v`),
+reinstalling removes an unmodified repository `procps-ng` 4.x `toprc` seed
+automatically while preserving personal, edited, unreadable, or unknown-version
+configs (warning without deleting if a preserved edited `Id:k` `toprc` remains).
+`make install` is strictly offline and never downloads packages or modifies
+system directories.
 
-Python dependencies and Ruff live in a managed environment selected by
-`~/.local/share/dotfiles/python-current`. Pip enforces
-`security/requirements-lock.txt` with `--require-hashes`. Lock or Python-base changes
-preserve the old environment and create a replacement. Prettier lives in
-`~/.local/share/dotfiles/node`; `npm ci` enforces the existing package lock and
-registry integrity hashes with lifecycle scripts disabled. Neither needs global
-pip/npm changes. The formatter discovers these tools without a shell restart.
-Installation records the Node location used for managed Prettier.
+Existing installations with older clean plugin pins in
+`~/.local/share/dotfiles/plugins/` upgrade automatically when `plugins.json`
+changes. Modified cached plugins and foreign symlinks are preserved untouched
+and reported as conflicts.
 
-`plugins.json` records exact HTTPS Git URLs and commit IDs. Installation fetches
-those commits, checks Git's checkout identity and clean working tree, and links
-plugins from `~/.local/share/dotfiles/plugins`. Personal changes and foreign links
-are preserved. Git checks pinned content; this does not assert a separate
-maintainer signature or provenance policy.
+Install system tools (`vim`, `tmux`, `zsh`, `git`, `ssh`, `htop`, `btop`,
+`ghostty`, formatters) through your operating system's normal package manager
+(`brew`, `apt`, `dnf`, `pacman`, `apk`, `winget`, etc.). Run `make doctor` at
+any time to inspect what is available.
 
-`make doctor` reports tool availability and minimum versions. Rendering, formatting,
-tests, and secrets commands run locally through the installed Python environment.
-They do not contact registries, renew evidence, or require a custom policy date.
-Missing dependencies require a separate `make install`. Native package-manager
-updates remain the operating system's responsibility.
+## SSH multiplexing & agent forwarding
 
-Applications such as btop, htop, and Ghostty are optional; install them separately
-if you use them. The terminal configuration and Ghostty terminal entry are supplied
-even on SSH hosts where the Ghostty application is absent.
+`config/.ssh/config` enables connection multiplexing with
+`ControlPath ~/.ssh/s/%C` (`ControlMaster auto`, `ControlPersist 10m`),
+keepalives, `SendEnv COLORTERM`, and macOS `UseKeychain` (safely ignored on
+Linux via `IgnoreUnknown UseKeychain`).
 
-## Customize
+OpenSSH binds a temporary startup socket with a 17-byte suffix (`.` plus 16
+random characters) before renaming to the final path. Accounting for that
+temporary socket and NUL terminator under Unix domain socket limits (104 bytes
+on macOS, 108 bytes on Linux), the default `~/.ssh/s/%C` supports `$HOME` up to
+**38 bytes on macOS** and **42 bytes on Linux**. If your home directory is
+longer, add a fallback in `~/.ssh/config.local` (which loads before `Host *`):
 
-Use the local override files listed in the quick start for personal settings.
-To enable format-on-save, add this to `~/.vimrc.local`:
+```sshconfig
+Host *
+    ControlPath none
+```
+
+(Alternatively, set a shorter user-owned `0700` `ControlPath` such as
+`/tmp/ssh-%u/%C`. Setting `ControlMaster no` alone does not bypass an overlong
+`ControlPath`.)
+
+For remote SSH sessions (`SSH_CONNECTION` set), Zsh and tmux's `client-attached`
+hook atomically maintain `~/.ssh/ssh_auth_sock` via a same-directory rename so
+surviving tmux panes regain agent forwarding after reconnects. Pre-existing
+unmanaged files at `~/.ssh/ssh_auth_sock` are preserved untouched and reported,
+and local desktop sessions (`SSH_CONNECTION` unset) keep their native agent
+environment untouched.
+
+## Customize & render templates
+
+To change colors across all platforms at once, edit `theme.yml` and regenerate:
+
+```sh
+python3 -m pip install -r requirements-render.txt
+make render
+```
+
+Edit templates under `templates/` and rerun `make render` — never hand-edit
+generated files under `config/` or `exports/`. End-user installation does not
+need Jinja2 or PyYAML because pre-rendered files are committed.
+
+To enable Vim format-on-save, add this to `~/.vimrc.local` (or `~/_vimrc.local`
+on Windows):
 
 ```vim
 let g:dotfiles_format_on_save = 1
 ```
 
-To change colors, edit `theme.yml` and run `make render`. Change other generated
-settings through `templates/`, then render again. Do not edit generated files
-under `config/` or `exports/` directly.
+To intentionally update seeded configs (`btop`, `htop`, `top`, Ghostty) after
+pulling changes, run:
 
-The installer seeds btop, htop, and Ghostty settings only when their destination
-files are absent. It preserves existing settings. Installation compiles and checks
-Ghostty terminfo in `~/.terminfo` for the selected user, without modifying system
-databases. Install on each remote SSH host that receives `TERM=xterm-ghostty`. Add
-`exports/windows-terminal-color-scheme.json` manually in Windows Terminal if desired.
+```sh
+make refresh-seeded
+```
+
+## Native Windows & WSL2
+
+- **WSL2:** Use the standard Linux `make plugins` and `make install` commands
+  inside your WSL2 distribution, and add
+  `exports/windows-terminal-color-scheme.json` to your Windows Terminal
+  `settings.json` `schemes` array.
+- **Native Windows:** Run `.\scripts\install.ps1 -FetchPlugins` followed by
+  `.\scripts\install.ps1` (supports `-DotfilesHome` and `-RefreshSeeded`). It
+  copies pre-rendered Windows configs (`exports/windows/`) and `format.py` into
+  your profile without needing admin privileges or symlinks.
 
 ## Try another home
 
-Set `DOTFILES_HOME` to choose the installation destination:
+Set `DOTFILES_HOME` to test installation in a disposable directory:
 
 ```sh
 DOTFILES_HOME="$(mktemp -d)" make install
 ```
 
-Normal installation does not need secrets. Encryption replaces the bundle only
-after success; decryption refuses an existing `secrets/` directory. Keep the
-password out of command arguments and environment variables; use the prompt.
+On native Windows:
+
+```powershell
+.\scripts\install.ps1 -DotfilesHome "$env:TEMP\dotfiles-test"
+```
 
 ## Smoke checks
 
@@ -85,6 +128,6 @@ tmux -f "$HOME/.tmux.conf" -L dotfiles-smoke new-session -d
 tmux -L dotfiles-smoke kill-server
 ```
 
-Run the tmux commands as a pair after `make install`; the isolated socket avoids
-your live sessions. Linux tests have passed. macOS installation remains disabled;
-macOS and WSL2 checks have not been run. In WSL2, use the Linux shell.
+Run the tmux commands as a pair; the isolated socket avoids your live sessions.
+Linux tests have passed on this revision; macOS, WSL2, and native Windows host
+executions have not been run.

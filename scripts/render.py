@@ -17,17 +17,26 @@ except ImportError as exc:
 
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUTS = {
-    "vimrc.j2": "config/.vimrc",
-    "tmux.conf.j2": "config/.tmux.conf",
-    "zshrc.j2": "config/.zshrc",
-    "gitconfig.j2": "config/.gitconfig",
-    "vim-theme.vim.j2": "config/.vim/colors/dotfiles.vim",
-    "btop.theme.j2": "config/.config/btop/themes/dotfiles.theme",
-    "ghostty.conf.j2": "config/.config/ghostty/themes/dotfiles",
-    "ghostty-config.j2": "config/.config/ghostty/config",
-    "windows-terminal-color-scheme.json.j2": "exports/windows-terminal-color-scheme.json",
-}
+OUTPUTS = (
+    ("vimrc.j2", "config/.vimrc", {}),
+    ("tmux.conf.j2", "config/.tmux.conf", {}),
+    ("zshrc.j2", "config/.zshrc", {}),
+    ("gitconfig.j2", "config/.gitconfig", {"conflict_style": "diff3"}),
+    ("gitconfig.j2", "config/.gitconfig.modern", {"conflict_style": "zdiff3"}),
+    ("ssh-config.j2", "config/.ssh/config", {}),
+    ("vim-theme.vim.j2", "config/.vim/colors/dotfiles.vim", {}),
+    ("btop.theme.j2", "config/.config/btop/themes/dotfiles.theme", {}),
+    ("htoprc.j2", "config/.config/htop/htoprc", {}),
+    ("toprc.j2", "config/.config/procps/toprc", {}),
+    ("ghostty.conf.j2", "config/.config/ghostty/themes/dotfiles", {}),
+    ("ghostty-config.j2", "config/.config/ghostty/config", {}),
+    ("windows-terminal-color-scheme.json.j2", "exports/windows-terminal-color-scheme.json", {}),
+    ("windows-gitconfig.j2", "exports/windows/.gitconfig", {"conflict_style": "diff3"}),
+    ("windows-gitconfig.j2", "exports/windows/.gitconfig.modern", {"conflict_style": "zdiff3"}),
+    ("windows-ssh-config.j2", "exports/windows/ssh_config", {}),
+    ("windows-vimrc.j2", "exports/windows/_vimrc", {}),
+    ("windows-powershell-profile.ps1.j2", "exports/windows/Microsoft.PowerShell_profile.ps1", {}),
+)
 
 
 def rgb(color: str) -> str:
@@ -69,11 +78,11 @@ def main() -> int:
         autoescape=False,
     )
     env.filters["rgb"] = rgb
-    for template_name, relative_output in OUTPUTS.items():
+    for template_name, relative_output, extra in OUTPUTS:
         output = ROOT / relative_output
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(
-            env.get_template(template_name).render(theme=theme),
+            env.get_template(template_name).render(theme=theme, **extra),
             encoding="utf-8",
         )
         print(f"rendered {relative_output}")

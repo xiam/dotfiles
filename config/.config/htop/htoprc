@@ -1,5 +1,5 @@
-# htop configuration
-# Tokyo Night inspired colors (using terminal palette)
+# htop configuration (Kanagawa workstation palette via terminal colors)
+# Seeded only when no local htoprc exists; use `make refresh-seeded` to update.
 
 htop_version=3.2.2
 config_reader_min_version=3

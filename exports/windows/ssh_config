@@ -1,0 +1,12 @@
+# SSH Kanagawa workstation baseline (native Windows OpenSSH)
+# Machine-specific hosts, keys, and overrides load first (OpenSSH first-match wins).
+# Unix-only multiplexing and macOS keychain directives are omitted here
+# because native Windows OpenSSH does not support them.
+Include ~/.ssh/config.local
+Include ~/.ssh/config.d/*.conf
+
+Host *
+    ServerAliveInterval 60
+    ServerAliveCountMax 3
+    SendEnv COLORTERM
+    AddKeysToAgent yes

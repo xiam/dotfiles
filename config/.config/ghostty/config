@@ -6,3 +6,4 @@ cursor-opacity = 0.7
 link-url = true
 window-theme = dark
 auto-update = check
+macos-option-as-alt = true
